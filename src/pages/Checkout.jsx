@@ -52,7 +52,7 @@ const Checkout = () => {
 
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("online");
+  const paymentMethod = "online";
 
   // Support single product "Buy Now" flow passed via location.state or full cart checkout
   const checkoutItems = location.state?.buyNowItem ? [location.state.buyNowItem] : cartItems;
@@ -280,11 +280,6 @@ const Checkout = () => {
     } catch (e) {
       console.error("Pincode serviceability check failed:", e);
       // Safe fallback - continue if the check API fails due to network/token issues
-    }
-
-    if (paymentMethod === "cod") {
-      await submitOrderToBackend("cod");
-      return;
     }
 
     // Online Payment Flow via Razorpay /api/razorpay/create-order
@@ -749,8 +744,7 @@ const Checkout = () => {
 
               <div className="grid grid-cols-1 gap-4">
                 <div
-                  onClick={() => setPaymentMethod("online")}
-                  className="p-5 rounded-2xl border bg-[#b13896] text-white border-[#b13896] shadow-lg flex flex-col items-start gap-2 cursor-pointer transition-all"
+                  className="p-5 rounded-2xl border bg-[#b13896] text-white border-[#b13896] shadow-lg flex flex-col items-start gap-2 transition-all"
                 >
                   <div className="flex items-center justify-between w-full">
                     <div className="flex items-center gap-2.5">
@@ -763,25 +757,6 @@ const Checkout = () => {
                     Instant checkout via UPI (Google Pay, PhonePe, Paytm), Credit/Debit Cards & Netbanking
                   </span>
                 </div>
-
-                {/* 
-                === CASH ON DELIVERY (COD) OPTION ===
-                Temporarily disabled as requested. To re-enable COD in future, uncomment this block:
-
-                <div
-                  onClick={() => setPaymentMethod("cod")}
-                  className={`p-5 rounded-2xl border transition-all cursor-pointer flex flex-col items-start gap-2 ${paymentMethod === "cod"
-                    ? "bg-[#b13896] text-white border-[#b13896] shadow-lg"
-                    : "bg-[#F8F4EF]/50 text-slate-900 border-[#e5d5df] hover:border-[#b13896]"
-                    }`}
-                >
-                  <Truck size={22} />
-                  <span className="text-xs font-bold uppercase tracking-wider">Cash on Delivery (COD)</span>
-                  <span className={`text-[11px] ${paymentMethod === "cod" ? "text-white/80" : "text-slate-500"}`}>
-                    Pay cash upon door delivery
-                  </span>
-                </div>
-                */}
               </div>
             </section>
 
