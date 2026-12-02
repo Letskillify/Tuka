@@ -30,15 +30,20 @@ const loadEnvFallback = () => {
 
 loadEnvFallback();
 
+export const DEFAULT_PICKUP_ADDRESS_ID = "127493";
+export const DEFAULT_PICKUP_PINCODE = "401303";
+export const DEFAULT_PICKUP_ADDRESS =
+  "2KA BOUTIQUE, Shop No 82, Poonam Parkview, Yazoo Park, Global City, Virar West, Maharashtra, Mumbai - 401303";
+
 const getConfig = () => {
   loadEnvFallback();
   return {
-    accessToken: process.env.ITHINK_ACCESS_TOKEN ,
+    accessToken: process.env.ITHINK_ACCESS_TOKEN,
     secretKey: process.env.ITHINK_SECRET_KEY,
     storeId: process.env.ITHINK_STORE_ID || "34522",
-    pickupAddressId: process.env.ITHINK_PICKUP_ADDRESS_ID || "127493",
-    returnAddressId: process.env.ITHINK_RETURN_ADDRESS_ID || "127493",
-    originPincode: process.env.ITHINK_ORIGIN_PINCODE || "401303",
+    pickupAddressId: DEFAULT_PICKUP_ADDRESS_ID,
+    returnAddressId: DEFAULT_PICKUP_ADDRESS_ID,
+    originPincode: DEFAULT_PICKUP_PINCODE,
     apiBase: "https://my.ithinklogistics.com/api_v3",
     trackBase: "https://api.ithinklogistics.com/api_v3"
   };
@@ -101,7 +106,9 @@ export async function createOrderShipment(order) {
     const addr = order.shippingAddress || {};
     const items = order.items || [];
 
-    const orderNumber = String(order.orderNumber || order.id || `ORD-${Date.now()}`);
+    const baseOrderNumber = String(order.orderNumber || order.id || `ORD-${Date.now()}`);
+    const rebookNum = Math.max(1, Number(order.rebookCount || 1));
+    const orderNumber = order.isRebook ? `${baseOrderNumber}-R${rebookNum}` : baseOrderNumber;
     const customerName = String(order.customerName || addr.fullName || "Valued Customer").trim();
     const customerPhone = sanitizePhone(order.customerPhone || addr.phone);
     const customerEmail = String(order.customerEmail || "customer@tuka.co.in").trim();
@@ -143,12 +150,23 @@ export async function createOrderShipment(order) {
       });
     }
 
+    const destPin = String(addr.pincode || "").trim();
+    const destCity = String(addr.city || "").trim();
+    const destState = String(addr.state || "").trim();
+
+    if (!destPin || destPin.length !== 6) {
+      return {
+        success: false,
+        error: "Customer delivery pincode is missing or invalid. Please verify the shipping address before booking."
+      };
+    }
+
     const streetAddress = [
       addr.houseNumber,
       addr.street || addr.address,
       addr.locality,
       addr.landmark
-    ].filter(Boolean).join(", ") || "Shop No 82, Poonam Parkview, Yazoo Park, Global City, Virar West, PIN 401303";
+    ].filter(Boolean).join(", ") || "Address on file";
 
     const payload = {
       data: {
@@ -164,9 +182,9 @@ export async function createOrderShipment(order) {
             add: streetAddress.slice(0, 190),
             add2: (addr.locality || "").slice(0, 90),
             add3: (addr.landmark || "").slice(0, 90),
-            pin: String(addr.pincode || "700001").trim(),
-            city: String(addr.city || "Kolkata").trim(),
-            state: String(addr.state || "West Bengal").trim(),
+            pin: destPin,
+            city: destCity,
+            state: destState,
             country: "India",
             phone: customerPhone,
             alt_phone: sanitizePhone(addr.altPhone || ""),
@@ -177,9 +195,9 @@ export async function createOrderShipment(order) {
             billing_add: streetAddress.slice(0, 190),
             billing_add2: (addr.locality || "").slice(0, 90),
             billing_add3: (addr.landmark || "").slice(0, 90),
-            billing_pin: String(addr.pincode || "700001").trim(),
-            billing_city: String(addr.city || "Kolkata").trim(),
-            billing_state: String(addr.state || "West Bengal").trim(),
+            billing_pin: destPin,
+            billing_city: destCity,
+            billing_state: destState,
             billing_country: "India",
             billing_phone: customerPhone,
             billing_alt_phone: sanitizePhone(addr.altPhone || ""),
@@ -296,21 +314,56 @@ export async function trackOrderShipment(awbNumber) {
     });
 
     const result = await response.json();
+    const rawData = result.data && typeof result.data === "object" ? result.data : null;
+    const directInfo = rawData ? (rawData[cleanAwb] || Object.values(rawData)[0]) : null;
+    const info = directInfo && typeof directInfo === "object" ? directInfo : null;
 
-    if (result.status_code === 200 && result.data && result.data[cleanAwb]) {
-      const info = result.data[cleanAwb];
+    if (result.status_code === 200 && info && (info.current_status || info.logistic || info.scan_details || info.order_details || info.last_scan_details)) {
       const scanDetails = Array.isArray(info.scan_details) ? info.scan_details : [];
+      const sortedScans = [...scanDetails].sort((a, b) => {
+        const ta = new Date(a.scan_date_time || 0).getTime() || 0;
+        const tb = new Date(b.scan_date_time || 0).getTime() || 0;
+        return tb - ta;
+      });
+      const lastScan = info.last_scan_details || sortedScans[0] || null;
+      const currentLocation =
+        lastScan?.scan_location ||
+        info.current_location ||
+        info.hub_name ||
+        "";
+
+      const statusSignals = [
+        info.current_status,
+        info.current_status_code,
+        info.order_details?.order_status,
+        info.order_details?.status,
+        lastScan?.status,
+        lastScan?.remark,
+        lastScan?.status_reason
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+
+      const upperCode = String(info.current_status_code || "").toUpperCase();
+      const isCancelled =
+        statusSignals.includes("cancel") ||
+        statusSignals.includes("void") ||
+        upperCode === "CA" ||
+        upperCode === "CN";
 
       return {
         success: true,
         awb: cleanAwb,
         courier: info.logistic || "iThink Logistics",
         orderNumber: info.order_details?.order_number || "",
-        currentStatus: info.current_status || "Manifested",
-        statusCode: info.current_status_code || "UD",
+        currentStatus: info.current_status || (isCancelled ? "Cancelled" : "Manifested"),
+        statusCode: info.current_status_code || (isCancelled ? "CA" : "UD"),
+        currentLocation,
+        isCancelled,
         expectedDeliveryDate: info.expected_delivery_date || info.promise_delivery_date || null,
-        lastScan: info.last_scan_details || null,
-        scans: scanDetails.map((s) => ({
+        lastScan,
+        scans: sortedScans.map((s) => ({
           status: s.status,
           statusCode: s.status_code,
           location: s.scan_location,
@@ -321,14 +374,24 @@ export async function trackOrderShipment(awbNumber) {
         trackingUrl: `https://www.ithinklogistics.com/track-order?tracking_number=${encodeURIComponent(cleanAwb)}`,
         customer: info.customer_details || null,
         orderDateTime: info.order_date_time || null,
+        orderDetails: info.order_details || null,
         raw: info
       };
     }
 
+    const errText =
+      info?.message ||
+      result.message ||
+      result.html_message ||
+      "No airway bill records found yet. Consignment may be in manifest processing.";
+    const isCancelledErr = /cancel/i.test(errText);
+
     return {
       success: false,
       awb: cleanAwb,
-      error: result.message || "No airway bill records found yet. Consignment may be in manifest processing."
+      isCancelled: isCancelledErr,
+      currentStatus: isCancelledErr ? "Cancelled" : undefined,
+      error: errText
     };
   } catch (err) {
     console.error("[iThinkLogistics] trackOrderShipment Error:", err);

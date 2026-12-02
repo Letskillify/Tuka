@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PICKUP_ADDRESS,
   checkRateAndServiceability,
   createOrderShipment,
   getShippingLabel,
@@ -93,6 +94,7 @@ export default async function handler(req, res) {
       let resolvedAwb = "";
       let orderNumber = rawInput;
       let matchedOrder = null;
+      let matchedDocId = orderId || "";
 
       // Smart Order & AWB Resolver from Firestore
       if (rawInput || orderId) {
@@ -102,6 +104,7 @@ export default async function handler(req, res) {
             const orderSnap = await getDoc(doc(db, "orders", orderId));
             if (orderSnap.exists()) {
               matchedOrder = orderSnap.data();
+              matchedDocId = orderSnap.id;
               resolvedAwb = matchedOrder.awbCode || matchedOrder.trackingNumber || matchedOrder.ithinkShipment?.waybill || "";
               orderNumber = matchedOrder.orderNumber || orderId;
             }
@@ -113,6 +116,7 @@ export default async function handler(req, res) {
             const numSnap = await getDocs(numQ);
             if (!numSnap.empty) {
               matchedOrder = numSnap.docs[0].data();
+              matchedDocId = numSnap.docs[0].id;
               resolvedAwb = matchedOrder.awbCode || matchedOrder.trackingNumber || matchedOrder.ithinkShipment?.waybill || "";
               orderNumber = matchedOrder.orderNumber || rawInput;
             } else {
@@ -120,6 +124,7 @@ export default async function handler(req, res) {
               const docSnap = await getDoc(doc(db, "orders", rawInput));
               if (docSnap.exists()) {
                 matchedOrder = docSnap.data();
+                matchedDocId = docSnap.id;
                 resolvedAwb = matchedOrder.awbCode || matchedOrder.trackingNumber || matchedOrder.ithinkShipment?.waybill || "";
                 orderNumber = matchedOrder.orderNumber || rawInput;
               } else {
@@ -132,6 +137,11 @@ export default async function handler(req, res) {
           console.warn("[iThinkTrack] Firestore resolution notice:", dbErr.message);
           resolvedAwb = rawInput;
         }
+      }
+
+      // If caller passed explicit awb query param, prefer it when resolvedAwb is empty
+      if (!resolvedAwb && (queryParams.awb || bodyParams.awb)) {
+        resolvedAwb = String(queryParams.awb || bodyParams.awb).trim();
       }
 
       // If matched order has NO AWB yet (e.g. still in packing / wallet pending)
@@ -153,17 +163,19 @@ export default async function handler(req, res) {
         return res.status(200).json({
           success: true,
           isPending: true,
+          isCancelled: orderStatusNorm.includes("cancel"),
           orderNumber: orderNumber || "N/A",
           awb: null,
           courier: "iThink Logistics Partner",
           currentStatus: displayStatus,
+          currentLocation: DEFAULT_PICKUP_ADDRESS,
           message: noticeMsg || remark,
           trackingUrl: "https://www.ithinklogistics.com/track-order",
           scans: [
             {
               status: displayStatus,
               statusCode: orderStatusNorm.toUpperCase(),
-              location: "2KA BOUTIQUE, Shop No 82, Poonam Parkview, Yazoo Park, Global City, Virar West, PIN 401303",
+              location: DEFAULT_PICKUP_ADDRESS,
               dateTime: matchedOrder.createdAt?.seconds
                 ? new Date(matchedOrder.createdAt.seconds * 1000).toISOString()
                 : new Date().toISOString(),
@@ -202,31 +214,61 @@ export default async function handler(req, res) {
       // Query iThink Logistics Live Tracking API with the real AWB
       const trackingResult = await trackOrderShipment(resolvedAwb);
 
-      const currentStatus = trackingResult.success
-        ? (trackingResult.currentStatus || "In Transit")
-        : (matchedOrder?.shippingStatus || "Manifest Generated");
+      const currentStatus = trackingResult.currentStatus
+        ? trackingResult.currentStatus
+        : trackingResult.success
+          ? "In Transit"
+          : (matchedOrder?.shippingStatus || "Manifest Generated");
 
       const courier = trackingResult.courier || matchedOrder?.courierName || "iThink Logistics Partner";
       const trackingUrl = trackingResult.trackingUrl || `https://www.ithinklogistics.com/track-order?tracking_number=${encodeURIComponent(resolvedAwb)}`;
+      const currentLocation =
+        trackingResult.currentLocation ||
+        (trackingResult.isCancelled ? "Shipment Cancelled in iThink Logistics" : DEFAULT_PICKUP_ADDRESS);
+
+      // Sync latest live status/location back to Firestore if matchedDocId is known
+      if (matchedDocId && (trackingResult.success || trackingResult.isCancelled)) {
+        try {
+          const syncPayload = {
+            shippingStatus: trackingResult.isCancelled ? "Cancelled in iThink" : currentStatus,
+            ithinkCurrentStatus: currentStatus,
+            ithinkCurrentLocation: currentLocation,
+            ithinkCancelled: Boolean(trackingResult.isCancelled),
+            ithinkLastCheckedAt: new Date().toISOString()
+          };
+          await updateDoc(doc(clientDb, "orders", matchedDocId), syncPayload);
+          if (matchedOrder?.userId) {
+            try {
+              await updateDoc(doc(clientDb, "users", matchedOrder.userId, "orders", matchedDocId), syncPayload);
+            } catch (e) {}
+          }
+        } catch (syncErr) {
+          console.warn("[iThinkTrack] Firestore sync notice:", syncErr.message);
+        }
+      }
 
       return res.status(200).json({
-        success: true,
+        success: trackingResult.success,
         ...trackingResult,
         awb: resolvedAwb,
         orderNumber,
         courier,
         trackingUrl,
         currentStatus,
+        currentLocation,
+        isCancelled: Boolean(trackingResult.isCancelled),
         expectedDeliveryDate: trackingResult.expectedDeliveryDate || null,
         scans: trackingResult.scans && trackingResult.scans.length > 0
           ? trackingResult.scans
           : [
               {
                 status: currentStatus,
-                statusCode: "MANIFESTED",
-                location: "2KA BOUTIQUE, Shop No 82, Poonam Parkview, Yazoo Park, Global City, Virar West, PIN 401303",
+                statusCode: trackingResult.isCancelled ? "CA" : "MANIFESTED",
+                location: currentLocation,
                 dateTime: new Date().toISOString(),
-                remark: "Package label created & awaiting courier partner pickup"
+                remark: trackingResult.isCancelled
+                  ? "Shipment was cancelled in iThink Logistics"
+                  : "Package label created & awaiting courier partner pickup"
               }
             ],
         ShipmentData: [
@@ -265,7 +307,8 @@ export default async function handler(req, res) {
         packageWeight,
         packageLength,
         packageWidth,
-        packageHeight
+        packageHeight,
+        isRebook = false
       } = bodyParams;
       let orderData = directOrder;
       let targetDocId = orderId;
@@ -292,6 +335,13 @@ export default async function handler(req, res) {
       if (!orderData.packedAt) orderData.packedAt = currentPackedIso;
       if (!orderData.packedDate) orderData.packedDate = currentPackedIso;
 
+      const nextRebookCount = isRebook
+        ? Number(orderData.rebookCount || 0) + 1
+        : Number(orderData.rebookCount || 0);
+
+      orderData.isRebook = Boolean(isRebook);
+      orderData.rebookCount = nextRebookCount;
+
       const result = await createOrderShipment(orderData);
 
       if (targetDocId) {
@@ -310,17 +360,37 @@ export default async function handler(req, res) {
           };
 
           if (result.success && result.waybill) {
+            const oldAwb = orderData.awbCode || orderData.trackingNumber || "";
+            const prevShipments = Array.isArray(orderData.previousShipments) ? [...orderData.previousShipments] : [];
+            if (isRebook && oldAwb && oldAwb !== result.waybill) {
+              prevShipments.push({
+                awb: oldAwb,
+                courierName: orderData.courierName || "iThink Logistics",
+                status: "Cancelled",
+                replacedAt: currentPackedIso
+              });
+            }
+
             updatePayload.awbCode = result.waybill;
             updatePayload.trackingNumber = result.waybill;
             updatePayload.courierName = result.logisticName || "iThink Express Courier";
             updatePayload.trackingUrl = result.trackingUrl;
             updatePayload.shippingStatus = "Manifested";
+            updatePayload.ithinkCurrentStatus = "Manifested";
+            updatePayload.ithinkCurrentLocation = DEFAULT_PICKUP_ADDRESS;
+            updatePayload.ithinkCancelled = false;
+            updatePayload.iThinkNotice = null;
+            updatePayload.iThinkError = null;
+            updatePayload.rebookCount = nextRebookCount;
+            updatePayload.ithinkOrderRef = result.refnum;
+            updatePayload.previousShipments = prevShipments;
+            if (isRebook) updatePayload.rebookedAt = currentPackedIso;
             updatePayload.ithinkShipment = {
               waybill: result.waybill,
               refnum: result.refnum,
               logisticName: result.logisticName,
               trackingUrl: result.trackingUrl,
-              dispatchedAt: new Date().toISOString()
+              dispatchedAt: currentPackedIso
             };
           } else {
             updatePayload.iThinkError = result.error;

@@ -53,6 +53,14 @@ export const PAYMENT_STATUSES = [
   { value: "Refunded", label: "Refunded", bg: "bg-purple-50 text-purple-700 border-purple-200", dot: "bg-purple-500" }
 ];
 
+const DEFAULT_PICKUP_HUB = {
+  id: "127493",
+  name: "2KA BOUTIQUE",
+  address: "Shop No 82, Poonam Parkview, Yazoo Park, Global City, Virar West, Maharashtra, Mumbai - 401303",
+  rto: "Same as Pickup",
+  phone: "7400444522"
+};
+
 export const getOrderStatusBadge = (rawStatus) => {
   const norm = String(rawStatus || "confirmed").toLowerCase().trim();
   const matched = ORDER_STATUSES.find((s) => s.value === norm || s.label.toLowerCase() === norm);
@@ -108,6 +116,11 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
   const [isSavingTracking, setIsSavingTracking] = useState(false);
   const [isBookingIThink, setIsBookingIThink] = useState(false);
 
+  // Live iThink Status & Location Check state inside Order Details modal
+  const [ithinkTrackingData, setIthinkTrackingData] = useState(null);
+  const [isCheckingIThink, setIsCheckingIThink] = useState(false);
+  const [ithinkCheckError, setIthinkCheckError] = useState(null);
+
   // Razorpay Payment Sync state
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [syncRefInput, setSyncRefInput] = useState("");
@@ -123,6 +136,7 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
   const [parcelHeight, setParcelHeight] = useState("5");
   const [isSubmittingPack, setIsSubmittingPack] = useState(false);
   const [packModalNotice, setPackModalNotice] = useState(null);
+  const [isRebookMode, setIsRebookMode] = useState(false);
 
   const handleSyncRazorpayPayment = async (e) => {
     e.preventDefault();
@@ -157,12 +171,94 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
     }
   };
 
+  // Check live iThink Logistics status & current location
+  const handleCheckIThinkStatus = async (order, silent = false) => {
+    if (!order) return;
+    const awb = (order.awbCode || order.trackingNumber || order.ithinkShipment?.waybill || trackingNumber || "").trim();
+    const orderNum = order.orderNumber || order.id || "";
+
+    setIsCheckingIThink(true);
+    setIthinkCheckError(null);
+    try {
+      const res = await fetch(
+        `/api/ithink?action=track&awb=${encodeURIComponent(awb)}&orderNumber=${encodeURIComponent(orderNum)}&orderId=${encodeURIComponent(order.id)}`
+      );
+      const rawText = await res.text();
+      let data = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        throw new Error("Invalid tracking response from iThink endpoint.");
+      }
+
+      if (!res.ok) {
+        throw new Error(data.error || "Unable to fetch iThink tracking status.");
+      }
+
+      setIthinkTrackingData(data);
+
+      const isCancelled = Boolean(
+        data.isCancelled ||
+        /cancel/i.test(String(data.currentStatus || "")) ||
+        /cancel/i.test(String(data.error || ""))
+      );
+      const liveStatus = isCancelled
+        ? (data.currentStatus || "Cancelled")
+        : (data.currentStatus || order.shippingStatus || "Manifested");
+      const liveLocation = data.currentLocation || "";
+
+      // Sync latest live iThink status/location to Firestore
+      if (data.success || isCancelled) {
+        const syncUpdates = {
+          shippingStatus: isCancelled ? "Cancelled in iThink" : liveStatus,
+          ithinkCurrentStatus: liveStatus,
+          ithinkCurrentLocation: liveLocation,
+          ithinkCancelled: isCancelled,
+          ithinkLastCheckedAt: new Date().toISOString()
+        };
+        try {
+          await updateDoc(doc(db, "orders", order.id), syncUpdates);
+          if (order.userId) {
+            try {
+              await updateDoc(doc(db, "users", order.userId, "orders", order.id), syncUpdates);
+            } catch (e) {}
+          }
+          setSelectedOrder((prev) => (prev && prev.id === order.id ? { ...prev, ...syncUpdates } : prev));
+        } catch (syncErr) {
+          console.warn("[OrdersTable] iThink live sync warning:", syncErr.message);
+        }
+      }
+
+      if (!silent) {
+        if (isCancelled) {
+          showToast("iThink reports this shipment is Cancelled. Use Rebook Shipping Order to create a new shipment.");
+        } else if (data.error && !data.success) {
+          setIthinkCheckError(data.error);
+          showToast(data.error);
+        } else {
+          showToast(`iThink Status: ${liveStatus}${liveLocation ? ` • ${liveLocation}` : ""}`);
+        }
+      }
+    } catch (err) {
+      console.error("[OrdersTable] Check iThink Status error:", err);
+      setIthinkCheckError(err.message || "Failed to fetch live iThink status.");
+      if (!silent) showToast(`Tracking check error: ${err.message}`);
+    } finally {
+      setIsCheckingIThink(false);
+    }
+  };
+
   // Open modal with order data initialized
   const handleOpenOrderModal = (order) => {
     setSelectedOrder(order);
     setTrackingCourier(order.courierName || order.shippingCarrier || "iThink Express");
     setTrackingNumber(order.trackingNumber || order.awbNumber || order.awbCode || "");
     setTrackingUrl(order.trackingUrl || "");
+    setIthinkTrackingData(null);
+    setIthinkCheckError(null);
+    if (order.awbCode || order.trackingNumber || order.ithinkShipment?.waybill) {
+      handleCheckIThinkStatus(order, true);
+    }
   };
 
   const showToast = (msg) => {
@@ -171,33 +267,43 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
   };
 
   // Open the "Pack Order & Book iThink Shipment" modal with prefilled/customizable weight & dimensions
-  const handleInitiatePackAndBook = (order) => {
+  const handleInitiatePackAndBook = (order, rebook = false) => {
     if (!order) return;
     const itemsCount = (order.items || []).reduce((acc, it) => acc + Number(it.quantity || 1), 0) || 1;
     // Estimated ~0.50 kg per piece/saree, minimum 0.50 kg
     const estimatedWeight = order.packageWeight || (Math.max(0.5, itemsCount * 0.5)).toFixed(2);
+    const shouldRebook = Boolean(
+      rebook ||
+      order.ithinkCancelled ||
+      /cancel/i.test(String(order.shippingStatus || "")) ||
+      (order.awbCode && (order.orderStatus || "").toLowerCase() === "cancelled")
+    );
 
     setOrderToPack(order);
     setParcelWeight(String(estimatedWeight));
     setParcelLength(String(order.packageLength || "25"));
     setParcelWidth(String(order.packageWidth || "20"));
     setParcelHeight(String(order.packageHeight || "5"));
+    setIsRebookMode(shouldRebook);
     setPackModalNotice(null);
     setShowPackModal(true);
   };
 
-  const handleBookIThinkShipment = (order) => {
+  const handleBookIThinkShipment = (order, rebook = false) => {
     if (!order) return;
-    handleInitiatePackAndBook(order);
+    handleInitiatePackAndBook(order, rebook);
   };
 
   // ─── Update Order Status ──────────────────────────────────────────────
   const handleUpdateOrderStatus = async (order, newStatus) => {
     const normStatus = (newStatus || "").toLowerCase();
 
-    // If changing to "packed" and order has no AWB yet, prompt with custom weight & dimensions modal
-    if (normStatus === "packed" && !order.awbCode && !order.trackingNumber) {
-      handleInitiatePackAndBook(order);
+    // If changing to "packed" and order has no active AWB (or previous shipment was cancelled in iThink), prompt pack/book modal
+    const wasShipmentCancelled = Boolean(
+      order.ithinkCancelled || /cancel/i.test(String(order.shippingStatus || ""))
+    );
+    if (normStatus === "packed" && ((!order.awbCode && !order.trackingNumber) || wasShipmentCancelled)) {
+      handleInitiatePackAndBook(order, wasShipmentCancelled);
       return;
     }
 
@@ -290,6 +396,7 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           orderId: targetOrderId,
+          isRebook: isRebookMode,
           order: {
             ...orderToPack,
             ...baseUpdates,
@@ -319,6 +426,17 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
 
       if (res.ok && data.success && data.waybill) {
         // Success: courier assigned and AWB generated!
+        const oldAwb = orderToPack.awbCode || orderToPack.trackingNumber || "";
+        const prevShipments = Array.isArray(orderToPack.previousShipments) ? [...orderToPack.previousShipments] : [];
+        if (isRebookMode && oldAwb && oldAwb !== data.waybill) {
+          prevShipments.push({
+            awb: oldAwb,
+            courierName: orderToPack.courierName || "iThink Logistics",
+            status: "Cancelled",
+            replacedAt: currentPackedTime
+          });
+        }
+
         const awbUpdates = {
           ...baseUpdates,
           awbCode: data.waybill,
@@ -326,8 +444,15 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
           courierName: data.logisticName || "iThink Express Courier",
           trackingUrl: data.trackingUrl || `https://www.ithinklogistics.com/track-order?tracking_number=${encodeURIComponent(data.waybill)}`,
           shippingStatus: "Manifested",
+          ithinkCurrentStatus: "Manifested",
+          ithinkCurrentLocation: DEFAULT_PICKUP_HUB.address,
+          ithinkCancelled: false,
           iThinkNotice: null,
-          iThinkError: null
+          iThinkError: null,
+          rebookCount: isRebookMode ? Number(orderToPack.rebookCount || 0) + 1 : Number(orderToPack.rebookCount || 0),
+          ithinkOrderRef: data.refnum || orderToPack.orderNumber || targetOrderId,
+          previousShipments: prevShipments,
+          ...(isRebookMode ? { rebookedAt: currentPackedTime } : {})
         };
 
         const orderRef = doc(db, "orders", targetOrderId);
@@ -345,11 +470,34 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
           setTrackingNumber(data.waybill);
           setTrackingCourier(data.logisticName || "iThink Express Courier");
           setTrackingUrl(data.trackingUrl || `https://www.ithinklogistics.com/track-order?tracking_number=${encodeURIComponent(data.waybill)}`);
+          setIthinkTrackingData({
+            success: true,
+            awb: data.waybill,
+            courier: data.logisticName || "iThink Express Courier",
+            currentStatus: "Manifested",
+            currentLocation: DEFAULT_PICKUP_HUB.address,
+            isCancelled: false,
+            scans: [
+              {
+                status: "Manifested",
+                statusCode: "MANIFESTED",
+                location: DEFAULT_PICKUP_HUB.address,
+                dateTime: currentPackedTime,
+                remark: isRebookMode ? "Shipment rebooked & new AWB generated" : "Shipment booked & awaiting pickup"
+              }
+            ]
+          });
+          setIthinkCheckError(null);
         }
 
-        showToast(`Order packed & shipment booked with iThink! AWB: ${data.waybill}`);
+        showToast(
+          isRebookMode
+            ? `Shipping order rebooked with iThink! New AWB: ${data.waybill}`
+            : `Order packed & shipment booked with iThink! AWB: ${data.waybill}`
+        );
         setShowPackModal(false);
         setOrderToPack(null);
+        setIsRebookMode(false);
       } else {
         // Shipment could not be created by iThink (e.g. Insufficient wallet balance, unserviceable pincode, etc.)
         const errMsg = data.error || data.message || "Courier assignment pending in iThink Logistics dashboard.";
@@ -1333,28 +1481,171 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                 </div>
 
                 {/* ─── Tracking & Courier Details Form ─── */}
-                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 space-y-3">
-                  <div className="flex items-center justify-between">
+                {(() => {
+                  const activeAwb = (trackingNumber || selectedOrder.awbCode || selectedOrder.trackingNumber || selectedOrder.ithinkShipment?.waybill || "").trim();
+                  const isIThinkCancelled = Boolean(
+                    ithinkTrackingData?.isCancelled ||
+                    selectedOrder.ithinkCancelled ||
+                    /cancel/i.test(String(ithinkTrackingData?.currentStatus || "")) ||
+                    /cancel/i.test(String(selectedOrder.shippingStatus || ""))
+                  );
+                  const liveStatusLabel = ithinkTrackingData?.currentStatus || selectedOrder.ithinkCurrentStatus || selectedOrder.shippingStatus || (activeAwb ? "Manifested" : "Not Booked");
+                  const liveLocationLabel = ithinkTrackingData?.currentLocation || selectedOrder.ithinkCurrentLocation || "";
+
+                  return (
+                <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 space-y-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-2">
                       <Truck size={14} className="text-[#b13896]" />
-                      Shipping & Courier Tracking
+                      Shipping & Courier Tracking (iThink Logistics)
                     </h4>
-                    {selectedOrder.trackingNumber && (
-                      <span className="text-[11px] font-mono font-bold text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full border border-sky-200">
-                        AWB: {selectedOrder.trackingNumber}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Origin Warehouse Info */}
-                  <div className="p-3 bg-purple-50/70 border border-purple-200/60 rounded-xl flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
-                      <MapPin size={14} className="text-[#b13896] shrink-0" />
-                      <span className="text-slate-700">
-                        <strong>Pickup Origin:</strong> 2KA BOUTIQUE, Shop No 82, Poonam Parkview, Yazoo Park, Global City, Virar West, PIN 401303 (Warehouse ID: 127493)
-                      </span>
+                      {activeAwb && (
+                        <span className="text-[11px] font-mono font-bold text-sky-700 bg-sky-50 px-2.5 py-0.5 rounded-full border border-sky-200">
+                          AWB: {activeAwb}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleCheckIThinkStatus(selectedOrder, false)}
+                        disabled={isCheckingIThink}
+                        className="px-3 py-1 rounded-full bg-slate-900 hover:bg-[#b13896] text-white text-[11px] font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-60"
+                        title="Fetch live shipment location & status from iThink Logistics"
+                      >
+                        <RefreshCw size={11} className={isCheckingIThink ? "animate-spin" : ""} />
+                        <span>{isCheckingIThink ? "Checking iThink..." : "Check iThink Status & Location"}</span>
+                      </button>
                     </div>
                   </div>
+
+                  {/* Origin Warehouse Info (Default Pickup Hub) */}
+                  <div className="p-3 bg-purple-50/70 border border-purple-200/60 rounded-xl flex items-start justify-between gap-3 text-xs">
+                    <div className="flex items-start gap-2">
+                      <MapPin size={14} className="text-[#b13896] shrink-0 mt-0.5" />
+                      <div className="text-slate-700 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong>Pickup Origin (Default):</strong>
+                          <span className="font-bold text-slate-900">{DEFAULT_PICKUP_HUB.name}</span>
+                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            ID: {DEFAULT_PICKUP_HUB.id} • Active
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-600">{DEFAULT_PICKUP_HUB.address}</p>
+                        <p className="text-[10px] text-slate-500">
+                          RTO Address: <strong>{DEFAULT_PICKUP_HUB.rto}</strong> • Phone: <strong className="font-mono">{DEFAULT_PICKUP_HUB.phone}</strong>
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Live iThink Location & Status Card */}
+                  {(activeAwb || ithinkTrackingData || selectedOrder.ithinkCurrentStatus || selectedOrder.ithinkCurrentLocation) && (
+                    <div className={`p-3.5 rounded-xl border text-xs space-y-2.5 ${
+                      isIThinkCancelled
+                        ? "bg-rose-50/80 border-rose-200"
+                        : "bg-slate-50 border-slate-200"
+                    }`}>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            iThink Live Status:
+                          </span>
+                          <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                            isIThinkCancelled
+                              ? "bg-rose-100 text-rose-800 border-rose-300"
+                              : "bg-emerald-50 text-emerald-700 border-emerald-200"
+                          }`}>
+                            {liveStatusLabel}
+                          </span>
+                        </div>
+                        {(ithinkTrackingData?.courier || selectedOrder.courierName) && (
+                          <span className="text-[11px] text-slate-600 font-semibold">
+                            Courier: {ithinkTrackingData?.courier || selectedOrder.courierName}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-start gap-2 text-slate-700">
+                        <MapPin size={14} className={`shrink-0 mt-0.5 ${isIThinkCancelled ? "text-rose-600" : "text-[#b13896]"}`} />
+                        <div>
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                            Current Location / Last Scan
+                          </span>
+                          <p className="text-xs font-semibold text-slate-900">
+                            {liveLocationLabel || "Awaiting courier scan / At pickup hub"}
+                          </p>
+                          {(ithinkTrackingData?.lastScan?.scan_date_time || selectedOrder.ithinkLastCheckedAt) && (
+                            <p className="text-[10px] text-slate-500 mt-0.5">
+                              {ithinkTrackingData?.lastScan?.scan_date_time
+                                ? `Last scan: ${formatDate(ithinkTrackingData.lastScan.scan_date_time)}`
+                                : `Checked: ${formatDate(selectedOrder.ithinkLastCheckedAt)}`}
+                              {ithinkTrackingData?.lastScan?.remark ? ` — ${ithinkTrackingData.lastScan.remark}` : ""}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {ithinkCheckError && !isIThinkCancelled && (
+                        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                          {ithinkCheckError}
+                        </p>
+                      )}
+
+                      {Array.isArray(ithinkTrackingData?.scans) && ithinkTrackingData.scans.length > 0 && (
+                        <div className="pt-2 border-t border-slate-200/80 space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                            Checkpoints ({ithinkTrackingData.scans.length})
+                          </span>
+                          {ithinkTrackingData.scans.slice(0, 6).map((scan, sIdx) => (
+                            <div key={sIdx} className="flex items-start justify-between gap-2 text-[11px] bg-white/80 rounded-lg px-2.5 py-1.5 border border-slate-100">
+                              <div className="min-w-0">
+                                <span className="font-bold text-slate-800">{scan.status || "Scan"}</span>
+                                {scan.location && <span className="text-slate-600"> • {scan.location}</span>}
+                                {scan.remark && <p className="text-[10px] text-slate-400 truncate">{scan.remark}</p>}
+                              </div>
+                              {scan.dateTime && (
+                                <span className="text-[10px] text-slate-400 shrink-0 font-mono">
+                                  {formatDate(scan.dateTime)}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Cancelled in iThink Alert & Rebook Banner */}
+                  {isIThinkCancelled && (
+                    <div className="p-3.5 bg-rose-50 border-2 border-rose-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <XCircle size={18} className="text-rose-600 shrink-0 mt-0.5" />
+                        <div className="text-xs text-rose-900 space-y-0.5">
+                          <p className="font-bold">Shipment Cancelled in iThink Logistics</p>
+                          <p className="text-[11px] text-rose-700">
+                            {activeAwb ? `AWB ${activeAwb} was cancelled on iThink. ` : "This shipment was cancelled on iThink. "}
+                            Rebook to generate a fresh AWB from {DEFAULT_PICKUP_HUB.name} (ID: {DEFAULT_PICKUP_HUB.id}).
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleBookIThinkShipment(selectedOrder, true)}
+                        disabled={isBookingIThink}
+                        className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer shadow-sm transition-all"
+                      >
+                        <RotateCcw size={13} />
+                        <span>Rebook Shipping Order</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {Array.isArray(selectedOrder.previousShipments) && selectedOrder.previousShipments.length > 0 && (
+                    <div className="text-[11px] text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200/70">
+                      <strong>Previous Cancelled AWB(s):</strong>{" "}
+                      {selectedOrder.previousShipments.map((ps) => ps.awb).filter(Boolean).join(", ")}
+                    </div>
+                  )}
 
                   {(selectedOrder.iThinkNotice || selectedOrder.iThinkError) && (
                     <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800 flex items-start gap-2">
@@ -1409,19 +1700,31 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
                     <div className="flex flex-wrap items-center gap-2">
                       <button
-                        onClick={() => handleBookIThinkShipment(selectedOrder)}
+                        type="button"
+                        onClick={() => handleBookIThinkShipment(selectedOrder, isIThinkCancelled)}
                         disabled={isBookingIThink}
-                        className="px-4 py-2 rounded-xl bg-[#b13896] hover:bg-[#972d7f] text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs"
+                        className={`px-4 py-2 rounded-xl text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-xs ${
+                          isIThinkCancelled
+                            ? "bg-rose-600 hover:bg-rose-700"
+                            : "bg-[#b13896] hover:bg-[#972d7f]"
+                        }`}
                       >
-                        {isBookingIThink ? <Loader2 size={13} className="animate-spin" /> : <Truck size={13} />}
-                        <span>Book with iThink Logistics</span>
+                        {isBookingIThink ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : isIThinkCancelled ? (
+                          <RotateCcw size={13} />
+                        ) : (
+                          <Truck size={13} />
+                        )}
+                        <span>{isIThinkCancelled ? "Rebook Shipping Order" : "Book with iThink Logistics"}</span>
                       </button>
 
-                      {(trackingNumber || selectedOrder.awbCode || selectedOrder.trackingNumber) && (
+                      {activeAwb && (
                         <>
                           <button
+                            type="button"
                             onClick={async () => {
-                              const code = trackingNumber || selectedOrder.awbCode || selectedOrder.trackingNumber;
+                              const code = activeAwb;
                               try {
                                 const res = await fetch(`/api/ithink/shipping-label?awb=${encodeURIComponent(code)}`);
                                 const lData = await res.json();
@@ -1441,7 +1744,7 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                           </button>
 
                           <a
-                            href={trackingUrl || `https://www.ithinklogistics.com/track-order?tracking_number=${encodeURIComponent(trackingNumber || selectedOrder.awbCode)}`}
+                            href={trackingUrl || `https://www.ithinklogistics.com/track-order?tracking_number=${encodeURIComponent(activeAwb)}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer border border-slate-200"
@@ -1454,6 +1757,7 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                     </div>
 
                     <button
+                      type="button"
                       onClick={handleSaveTracking}
                       disabled={isSavingTracking}
                       className="px-4 py-2 rounded-xl bg-[#161114] hover:bg-[#b13896] text-white text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
@@ -1463,6 +1767,8 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                     </button>
                   </div>
                 </div>
+                  );
+                })()}
 
                 {/* ─── Customer & Payment Information ─── */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1717,12 +2023,22 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
               {/* Header */}
               <div className="flex items-center justify-between border-b pb-3.5">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
-                    <Package size={20} />
+                  <div className={`w-10 h-10 rounded-2xl border flex items-center justify-center ${
+                    isRebookMode
+                      ? "bg-rose-50 border-rose-200 text-rose-700"
+                      : "bg-amber-50 border-amber-200 text-amber-700"
+                  }`}>
+                    {isRebookMode ? <RotateCcw size={20} /> : <Package size={20} />}
                   </div>
                   <div>
-                    <h3 className="text-base font-bold text-slate-900 font-serif">Pack Order &amp; Book Shipment</h3>
-                    <p className="text-[11px] text-slate-500">iThink Logistics Automated Courier Manifest</p>
+                    <h3 className="text-base font-bold text-slate-900 font-serif">
+                      {isRebookMode ? "Rebook iThink Shipping Order" : "Pack Order & Book Shipment"}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {isRebookMode
+                        ? "Create a new AWB in iThink Logistics for cancelled shipment"
+                        : "iThink Logistics Automated Courier Manifest"}
+                    </p>
                   </div>
                 </div>
                 <button
@@ -1731,6 +2047,7 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                     setShowPackModal(false);
                     setOrderToPack(null);
                     setPackModalNotice(null);
+                    setIsRebookMode(false);
                   }}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
                 >
@@ -1752,7 +2069,10 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                   <User size={13} className="text-slate-400 shrink-0" />
                   <span className="font-semibold text-slate-800">{orderToPack.customerName || orderToPack.shippingAddress?.fullName || "Customer"}</span>
                   <span className="text-slate-400">•</span>
-                  <span className="truncate">{orderToPack.shippingAddress?.city || "Kolkata"}, {orderToPack.shippingAddress?.state || "WB"} ({orderToPack.shippingAddress?.pincode || "700001"})</span>
+                  <span className="truncate">
+                    {[orderToPack.shippingAddress?.city, orderToPack.shippingAddress?.state].filter(Boolean).join(", ") || "Address pending"}
+                    {orderToPack.shippingAddress?.pincode ? ` (${orderToPack.shippingAddress.pincode})` : ""}
+                  </span>
                 </div>
                 <div className="text-slate-500 text-[11px]">
                   <strong>Contents:</strong> {(orderToPack.items || []).map((it) => `${it.quantity || 1}x ${it.productName || it.name || "Handloom Saree"}`).join(", ") || "1x Bengal Handloom Saree"}
@@ -1909,11 +2229,15 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                 })()}
 
                 {/* Pickup Origin Details */}
-                <div className="flex items-center gap-2 text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-200/60">
-                  <MapPin size={13} className="text-[#b13896] shrink-0" />
-                  <span className="truncate">
-                    <strong>Pickup Hub:</strong> 2KA BOUTIQUE, Shop No 82, Poonam Parkview, Virar West, 401303
-                  </span>
+                <div className="flex items-start gap-2 text-[11px] text-slate-600 bg-purple-50/60 p-3 rounded-xl border border-purple-200/70">
+                  <MapPin size={14} className="text-[#b13896] shrink-0 mt-0.5" />
+                  <div>
+                    <strong>Default Pickup Hub (ID: {DEFAULT_PICKUP_HUB.id}):</strong>{" "}
+                    {DEFAULT_PICKUP_HUB.name}, {DEFAULT_PICKUP_HUB.address}
+                    <div className="text-[10px] text-slate-500 mt-0.5">
+                      RTO: {DEFAULT_PICKUP_HUB.rto} • Phone: {DEFAULT_PICKUP_HUB.phone}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Actions */}
@@ -1935,6 +2259,7 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                         setShowPackModal(false);
                         setOrderToPack(null);
                         setPackModalNotice(null);
+                        setIsRebookMode(false);
                       }}
                       className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
                     >
@@ -1945,8 +2270,12 @@ const OrdersTable = ({ orders = [], isDarkMode = false }) => {
                       disabled={isSubmittingPack}
                       className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-[#b13896] hover:bg-[#972d7f] text-white text-xs font-bold uppercase tracking-wider transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
                     >
-                      {isSubmittingPack ? <Loader2 size={14} className="animate-spin" /> : <Truck size={14} />}
-                      <span>{packModalNotice ? "Retry Booking Shipment" : "Pack & Book Shipment"}</span>
+                      {isSubmittingPack ? <Loader2 size={14} className="animate-spin" /> : (isRebookMode ? <RotateCcw size={14} /> : <Truck size={14} />)}
+                      <span>
+                        {packModalNotice
+                          ? "Retry Booking Shipment"
+                          : (isRebookMode ? "Rebook Shipping Order" : "Pack & Book Shipment")}
+                      </span>
                     </button>
                   </div>
                 </div>

@@ -134,10 +134,10 @@ export default async function handler(req, res) {
         shippingAddress: {
           fullName: fetchedCustomerName,
           phone: fetchedCustomerPhone,
-          street: "Online Verification Order",
-          city: "Kolkata",
-          state: "West Bengal",
-          pincode: "700001",
+          street: "Online Verification Order (Address Pending)",
+          city: "",
+          state: "",
+          pincode: "",
           addressType: "Home"
         },
         items: [
@@ -480,10 +480,10 @@ export default async function handler(req, res) {
       shippingAddress: {
         fullName: "Valued Customer",
         phone: "9999999999",
-        street: "Recovered Razorpay Order",
-        city: "Kolkata",
-        state: "West Bengal",
-        pincode: "700001",
+        street: "Recovered Razorpay Order (Address Pending)",
+        city: "",
+        state: "",
+        pincode: "",
         addressType: "Home"
       },
       items: [
