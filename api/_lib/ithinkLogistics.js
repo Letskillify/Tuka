@@ -87,13 +87,14 @@ const formatDate = (dateInput) => {
 /**
  * Clean phone number to 10 digits
  */
-const sanitizePhone = (phone) => {
-  if (!phone) return "9876543210";
+const sanitizePhone = (phone, fallback = "9876543210") => {
+  if (!phone) return fallback;
   const digits = String(phone).replace(/\D/g, "");
+  if (!digits) return fallback;
   if (digits.length >= 10) {
     return digits.slice(-10);
   }
-  return digits.padEnd(10, "0");
+  return fallback ? digits.padEnd(10, "0") : "";
 };
 
 /**
@@ -121,10 +122,26 @@ export async function createOrderShipment(order) {
     const finalWidth = String(Math.max(1, Math.round(Number(order.packageWidth || order.width || 20))));
     const finalHeight = String(Math.max(1, Math.round(Number(order.packageHeight || order.height || 5))));
 
-    const totalAmount = Number(order.total || 0).toFixed(2);
+    const itemsSubtotal = items.reduce((sum, item) => {
+      const qty = Math.max(1, Number(item.quantity || 1));
+      const unit = Number(item.unitPrice ?? item.price ?? 0);
+      return sum + (Number.isFinite(unit) ? unit * qty : 0);
+    }, 0);
+    const discountNum = Math.max(0, Number(order.discount || 0));
+    const shippingNum = Math.max(0, Number(order.shipping || 0));
+    const taxNum = Math.max(0, Number(order.tax || 0));
+    const fallbackTotal = Math.max(0, (Number(order.subtotal || 0) || itemsSubtotal) + shippingNum + taxNum - discountNum);
+    const rawOrderTotal = Number(order.total ?? order.totalAmount ?? 0);
+    const resolvedTotalNum = rawOrderTotal > 0 ? rawOrderTotal : fallbackTotal;
+    const totalAmount = resolvedTotalNum.toFixed(2);
+
     const isCod = (order.paymentMethod || "").toLowerCase().includes("cod") || order.paymentMethod === "Cash on Delivery (COD)";
     const paymentMode = isCod ? "COD" : "Prepaid";
-    const codAmount = isCod ? totalAmount : "0";
+    // For Prepaid orders, advance_amount and cod_amount must both be "0" per iThink API v3 spec;
+    // sending totalAmount in advance_amount causes iThink to record Amount / net_payment as 0.00.
+    const partialCodAdvance = isCod ? Math.max(0, Math.min(resolvedTotalNum, Number(order.advanceAmount || 0))) : 0;
+    const advanceAmount = isCod ? (partialCodAdvance > 0 ? partialCodAdvance.toFixed(2) : "0") : "0";
+    const codAmount = isCod ? Math.max(0, resolvedTotalNum - partialCodAdvance).toFixed(2) : "0";
 
     const mappedProducts = items.map((item, idx) => ({
       product_name: String(item.productName || item.name || `Handloom Saree ${idx + 1}`).slice(0, 100),
@@ -161,12 +178,15 @@ export async function createOrderShipment(order) {
       };
     }
 
-    const streetAddress = [
+    const primaryAddress = [
       addr.houseNumber,
-      addr.street || addr.address,
+      addr.street || addr.address
+    ].filter(Boolean).join(", ");
+    const streetAddress = primaryAddress || [
       addr.locality,
       addr.landmark
     ].filter(Boolean).join(", ") || "Address on file";
+    const altPhone = sanitizePhone(addr.altPhone || "", "");
 
     const payload = {
       data: {
@@ -187,7 +207,7 @@ export async function createOrderShipment(order) {
             state: destState,
             country: "India",
             phone: customerPhone,
-            alt_phone: sanitizePhone(addr.altPhone || ""),
+            alt_phone: altPhone,
             email: customerEmail,
             is_billing_same_as_shipping: "yes",
             billing_name: customerName,
@@ -200,20 +220,20 @@ export async function createOrderShipment(order) {
             billing_state: destState,
             billing_country: "India",
             billing_phone: customerPhone,
-            billing_alt_phone: sanitizePhone(addr.altPhone || ""),
+            billing_alt_phone: altPhone,
             billing_email: customerEmail,
             products: mappedProducts,
             shipment_length: finalLength,
             shipment_width: finalWidth,
             shipment_height: finalHeight,
             weight: finalWeight,
-            shipping_charges: "0",
+            shipping_charges: shippingNum > 0 ? shippingNum.toFixed(2) : "0",
             giftwrap_charges: "0",
             transaction_charges: "0",
-            total_discount: String(Number(order.discount || 0).toFixed(2)),
+            total_discount: discountNum > 0 ? discountNum.toFixed(2) : "0",
             first_attemp_discount: "0",
             cod_charges: "0",
-            advance_amount: isCod ? "0" : totalAmount,
+            advance_amount: advanceAmount,
             cod_amount: codAmount,
             payment_mode: paymentMode,
             reseller_name: "",
