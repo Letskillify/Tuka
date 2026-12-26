@@ -1,45 +1,19 @@
-import React, { useEffect, useState } from "react";
-import { useAuth } from "./useAuth";
-import { db } from "./Firebase";
-import { collection, onSnapshot, doc, deleteDoc } from "firebase/firestore";
+import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Heart, Trash2, ShoppingCart, ArrowLeft, Star, Loader2, Sparkles } from "lucide-react";
+import { Heart, Trash2, ShoppingCart, ArrowLeft, Loader2 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useStore } from "../hooks/useStore";
 import Breadcrumb from "./Breadcrumb";
 
 const Wishlist = () => {
-  const { user } = useAuth();
   const navigate = useNavigate();
-  const { addToCart, liveProductsMap } = useStore();
-  const [wishlistRaw, setWishlistRaw] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { wishlistItems, removeFromWishlist, addToCart, liveProductsMap } = useStore();
   const [movingItems, setMovingItems] = useState({});
 
-  useEffect(() => {
-    if (!user) {
-      setLoading(false);
-      return;
-    }
-    const wishRef = collection(db, "users", user.uid, "wishlist");
-    const unsubscribe = onSnapshot(
-      wishRef,
-      (snap) => {
-        const records = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setWishlistRaw(records);
-        setLoading(false);
-      },
-      (error) => {
-        console.error("Wishlist snapshot error:", error);
-        setLoading(false);
-      }
-    );
-    return () => unsubscribe();
-  }, [user]);
-
   // Combine wishlist records with live real-time product stock & details
-  const items = wishlistRaw.map((record) => {
-    const liveProduct = liveProductsMap[record.id];
+  const items = wishlistItems.map((record) => {
+    const baseId = String(record.id).split("_")[0];
+    const liveProduct = liveProductsMap[baseId] || liveProductsMap[record.id];
     if (liveProduct) {
       return { ...record, ...liveProduct, id: record.id };
     }
@@ -47,17 +21,10 @@ const Wishlist = () => {
   });
 
   const removeItem = async (id) => {
-    if (!user) return;
-    try {
-      await deleteDoc(doc(db, "users", user.uid, "wishlist", id));
-    } catch (error) {
-      console.error("Error removing item:", error);
-    }
+    await removeFromWishlist(id);
   };
 
   const moveToCart = async (item) => {
-    if (!user) return;
-
     // Choose default variant if size variants exist
     const defaultVariant = item.sizeVariants && item.sizeVariants.length > 0
       ? (item.sizeVariants.find(v => Number(v.stock || 0) > 0) || item.sizeVariants[0])
@@ -85,7 +52,6 @@ const Wishlist = () => {
       const success = await addToCart(productToCart);
       if (success) {
         await removeItem(item.id);
-        alert("Moved to your collection!");
       }
     } catch (error) {
       console.error("Error moving to cart:", error);
@@ -93,23 +59,6 @@ const Wishlist = () => {
       setMovingItems(prev => ({ ...prev, [item.id]: false }));
     }
   };
-
-  useEffect(() => {
-    if (!loading && !user) {
-      navigate('/login');
-    }
-  }, [user, loading, navigate]);
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-[#F8F4EF] flex items-center justify-center">
-        <div className="relative">
-          <div className="animate-spin rounded-full h-16 w-16 border-t-2 border-b-2 border-[#b13896]"></div>
-          <Heart className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-[#b13896]/50 animate-pulse" size={24} />
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-[#F8F4EF] font-sans text-[#161114]">

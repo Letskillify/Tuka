@@ -52,6 +52,14 @@ const QuickView = ({ product, onClose }) => {
     return null;
   }
 
+  const defaultVariant = product.sizeVariants && product.sizeVariants.length > 0
+    ? (product.sizeVariants.find(v => Number(v.stock || 0) > 0) || product.sizeVariants[0])
+    : null;
+  const effectivePrice = defaultVariant ? Number(defaultVariant.price) : Number(product.price || 0);
+  const effectiveOriginalPrice = defaultVariant ? Number(defaultVariant.original_price) : Number(product.original_price || 0);
+  const effectiveStock = defaultVariant ? Number(defaultVariant.stock || 0) : Number(product.stock || 0);
+  const cartItemId = defaultVariant ? `${product.id}_${defaultVariant.size}` : product.id;
+
   return (
     <>
       {/* Backdrop */}
@@ -88,11 +96,11 @@ const QuickView = ({ product, onClose }) => {
             <div className="flex items-center justify-center">
               <div className="bg-gradient-to-br from-[#FDFBF7] to-[#E6CCB2]/20 rounded-3xl flex items-center justify-center w-full aspect-square relative overflow-hidden group">
                 <img
-                  src={product.image}
+                  src={product.image || product.images?.[0]}
                   alt={product.name}
                   className="w-full h-full object-contain p-8 group-hover:scale-110 transition-transform duration-300"
                 />
-                {product.original_price && product.original_price > product.price && (
+                {effectiveOriginalPrice > effectivePrice && (
                   <div className="absolute top-4 right-4 bg-[#C6A664] text-white px-4 py-2 rounded-full text-xs font-black">
                     SALE
                   </div>
@@ -121,11 +129,11 @@ const QuickView = ({ product, onClose }) => {
 
                   <div className="flex items-center gap-3">
                     <span className="text-3xl font-black text-[#C6A664]">
-                      ₹{Number(product.price).toLocaleString()}
+                      ₹{Number(effectivePrice).toLocaleString()}
                     </span>
-                    {product.original_price > product.price && (
+                    {effectiveOriginalPrice > effectivePrice && (
                       <span className="text-lg font-bold text-[#4A4A4A]/30 line-through">
-                        ₹{Number(product.original_price).toLocaleString()}
+                        ₹{Number(effectiveOriginalPrice).toLocaleString()}
                       </span>
                     )}
                   </div>
@@ -198,11 +206,11 @@ const QuickView = ({ product, onClose }) => {
 
                 {/* Add to Cart */}
                 <button
-                  onClick={() => product.stock > 0 && handleAddToCart()}
-                  disabled={product.stock <= 0 || cartLoading}
-                  className={`w-full px-6 py-4 rounded-2xl font-black uppercase tracking-wider transition-all transform active:scale-95 shadow-lg flex items-center justify-center gap-2 ${product.stock <= 0
+                  onClick={() => effectiveStock > 0 && handleAddToCart()}
+                  disabled={effectiveStock <= 0 || cartLoading}
+                  className={`w-full px-6 py-4 rounded-2xl font-black uppercase tracking-wider transition-all transform active:scale-95 shadow-lg flex items-center justify-center gap-2 ${effectiveStock <= 0
                     ? 'bg-red-900/50 text-white cursor-not-allowed border border-red-500/30'
-                    : isInCart(product.id)
+                    : isInCart(cartItemId)
                       ? 'bg-accent text-white shadow-accent/20'
                       : 'bg-[#C6A664] text-white hover:bg-[#B59553] shadow-[#C6A664]/20'
                     }`}
@@ -212,7 +220,7 @@ const QuickView = ({ product, onClose }) => {
                   ) : (
                     <ShoppingBag size={20} />
                   )}
-                  {product.stock <= 0 ? 'Out of Stock' : isInCart(product.id) ? 'Added to Cart' : 'Add to Cart'}
+                  {effectiveStock <= 0 ? 'Out of Stock' : isInCart(cartItemId) ? 'Added to Cart' : 'Add to Cart'}
                 </button>
               </div>
             </div>

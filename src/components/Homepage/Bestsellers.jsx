@@ -30,11 +30,14 @@ const BestSellers = () => {
   const nextRef = useRef(null);
 
   useEffect(() => {
-    const q = query(collection(db, "products"), orderBy("createdAt", "desc"), limit(8));
+    const q = query(collection(db, "products"), orderBy("createdAt", "desc"), limit(24));
     const unsubscribe = onSnapshot(
       q,
       (snap) => {
-        const list = snap.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
+        const list = snap.docs
+          .map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }))
+          .filter((p) => p.status !== "Draft" && p.status !== "Trash" && p.visibility !== "Private")
+          .slice(0, 8);
         setProducts(list);
         setLoading(false);
       },
@@ -173,7 +176,7 @@ const BestSellers = () => {
                     {/* Image frame */}
                     <div className="relative aspect-[4/5] overflow-hidden rounded-xl border bg-[#FBF7F2] transition-all duration-500 hover:shadow-[0_12px_35px_rgba(26,16,64,0.10)]" style={{ borderColor: 'rgba(26,16,64,0.08)' }}>
                       <img
-                        src={product.image}
+                        src={product.image || product.images?.[0]}
                         alt={product.name}
                         className="w-full h-full object-cover transition-transform duration-[1200ms] ease-out group-hover:scale-105"
                       />

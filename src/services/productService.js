@@ -11,16 +11,22 @@ export const listenToProducts = (onData, onError) => onSnapshot(
 );
 
 export const createProduct = async (values, { status, visibility, images = [] } = {}) => {
-  const stock = Number(values.stock || 0);
-  const productStatus = status === "Draft" ? "Draft" : (values.status === "Out of Stock" || stock <= 0 ? "Out of Stock" : "Published");
+  const baseStock = Number(values.stock || 0);
+  const variantStock = Array.isArray(values.sizeVariants)
+    ? values.sizeVariants.reduce((sum, v) => sum + Number(v.stock || 0), 0)
+    : 0;
+  const effectiveStock = Array.isArray(values.sizeVariants) && values.sizeVariants.length > 0
+    ? variantStock
+    : baseStock;
+  const productStatus = status === "Draft" ? "Draft" : (values.status === "Out of Stock" || effectiveStock <= 0 ? "Out of Stock" : "Published");
   const record = {
     ...values,
     name: values.name?.trim(),
     sku: values.sku?.trim() || "",
     price: Number(values.price || 0),
     original_price: Number(values.original_price || 0),
-    stock,
-    stock_status: stock <= 0 ? "Out of Stock" : "In Stock",
+    stock: baseStock,
+    stock_status: effectiveStock <= 0 ? "Out of Stock" : "In Stock",
     status: productStatus,
     visibility: visibility || values.visibility || "Public",
     images,

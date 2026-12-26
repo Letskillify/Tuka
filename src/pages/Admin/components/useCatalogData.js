@@ -106,9 +106,13 @@ export const useCatalogData = () => {
   const addCategory = async (name, description = "", group = "General") => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const exists = categoryObjects.find(
+    let exists = categoryObjects.find(
       (c) => c.name?.toLowerCase() === trimmed.toLowerCase() && c.id
     );
+    if (!exists) {
+      const snap = await getDocs(collection(db, "categories"));
+      exists = snap.docs.some((d) => d.data().name?.trim().toLowerCase() === trimmed.toLowerCase());
+    }
     if (!exists) {
       await addDoc(collection(db, "categories"), {
         name: trimmed,
@@ -124,7 +128,11 @@ export const useCatalogData = () => {
   const addAttribute = async (name) => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const exists = attributeObjects.find((a) => a.name?.toLowerCase() === trimmed.toLowerCase());
+    let exists = attributeObjects.some((a) => a.name?.toLowerCase() === trimmed.toLowerCase());
+    if (!exists) {
+      const snap = await getDocs(collection(db, "attributes"));
+      exists = snap.docs.some((d) => d.data().name?.trim().toLowerCase() === trimmed.toLowerCase());
+    }
     if (!exists) {
       await addDoc(collection(db, "attributes"), {
         name: trimmed,
@@ -152,9 +160,13 @@ export const useCatalogData = () => {
   const addSubCategory = async (name, category = "", description = "") => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const exists = subCategoryObjects.find(
+    let exists = subCategoryObjects.some(
       (s) => s.name?.toLowerCase() === trimmed.toLowerCase() && s.id
     );
+    if (!exists) {
+      const snap = await getDocs(collection(db, "subcategories"));
+      exists = snap.docs.some((d) => d.data().name?.trim().toLowerCase() === trimmed.toLowerCase());
+    }
     if (!exists) {
       await addDoc(collection(db, "subcategories"), {
         name: trimmed,
@@ -196,7 +208,11 @@ export const useCatalogData = () => {
   const addBrand = async (name, description = "") => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const exists = brands.some((b) => b.toLowerCase() === trimmed.toLowerCase());
+    let exists = brands.some((b) => b.toLowerCase() === trimmed.toLowerCase());
+    if (!exists) {
+      const snap = await getDocs(collection(db, "brands"));
+      exists = snap.docs.some((d) => d.data().name?.trim().toLowerCase() === trimmed.toLowerCase());
+    }
     if (!exists) {
       await addDoc(collection(db, "brands"), {
         name: trimmed,

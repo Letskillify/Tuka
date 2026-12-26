@@ -31,14 +31,33 @@ const Shop = () => {
   const [selectedMaterial, setSelectedMaterial] = useState('All');
   const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
 
+  const [dynamicCategories, setDynamicCategories] = useState([]);
+
+  const normalizeKey = (val) => String(val || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
   const materials = ['All', 'Cotton', 'Silk', 'Khadi', 'Linen', 'Jamdani'];
-  const categories = [
+  const coreCategories = [
     'All',
     'Handloom Saree',
     'Designer Blouse',
     'Boutique Collection',
     'New In'
   ];
+  const categories = React.useMemo(() => {
+    const coreAliases = new Set(['all', 'handloomsaree', 'saree', 'designerblouse', 'blouse', 'boutiquecollection', 'newin', 'newarrivals', 'newarrival']);
+    const extras = dynamicCategories.filter((c) => !coreAliases.has(normalizeKey(c)));
+    return [...coreCategories, ...extras];
+  }, [dynamicCategories]);
+
+  const isCategoryPillActive = (pillCat) => {
+    const selKey = normalizeKey(selectedCategory);
+    const pillKey = normalizeKey(pillCat);
+    if (selKey === pillKey) return true;
+    if (selKey === 'saree' && pillKey === 'handloomsaree') return true;
+    if (selKey === 'blouse' && pillKey === 'designerblouse') return true;
+    if ((selKey === 'newarrival' || selKey === 'newarrivals') && pillKey === 'newin') return true;
+    return false;
+  };
 
   // Sync state from URL search parameters
   useEffect(() => {
@@ -144,10 +163,12 @@ const Shop = () => {
     const unsubscribe = onSnapshot(
       q,
       (snap) => {
-        const dbProducts = snap.docs.map((docSnap) => ({
-          id: docSnap.id,
-          ...docSnap.data(),
-        }));
+        const dbProducts = snap.docs
+          .map((docSnap) => ({
+            id: docSnap.id,
+            ...docSnap.data(),
+          }))
+          .filter((p) => p.status !== "Draft" && p.status !== "Trash" && p.visibility !== "Private");
         setProducts(dbProducts);
         setLoading(false);
       },
@@ -156,7 +177,19 @@ const Shop = () => {
         setLoading(false);
       }
     );
-    return () => unsubscribe();
+
+    const unsubscribeCats = onSnapshot(collection(db, "categories"), (snap) => {
+      const activeCats = snap.docs
+        .map((d) => d.data())
+        .filter((c) => c.name && c.status !== "Inactive" && c.status !== "Draft")
+        .map((c) => c.name.trim());
+      setDynamicCategories(Array.from(new Set(activeCats)));
+    });
+
+    return () => {
+      unsubscribe();
+      unsubscribeCats();
+    };
   }, []);
 
   const { addToCart, addToWishlist, isInCart, isInWishlist } = useStore();
@@ -207,36 +240,46 @@ const Shop = () => {
       : typeof p.tags === 'string'
       ? [p.tags.toLowerCase()]
       : [];
+    const prodCollections = Array.isArray(p.collections)
+      ? p.collections.map(c => String(c).toLowerCase())
+      : p.collection
+      ? [String(p.collection).toLowerCase()]
+      : [];
 
     const matchesSearch =
       !searchTerm ||
       (p.name || '').toLowerCase().includes(term) ||
+      (p.category || '').toLowerCase().includes(term) ||
       (p.subCategory || '').toLowerCase().includes(term) ||
       (p.description || '').toLowerCase().includes(term) ||
       prodTags.some(t => t.includes(term)) ||
-      prodAttrs.some(a => a.includes(term));
+      prodAttrs.some(a => a.includes(term)) ||
+      prodCollections.some(c => c.includes(term));
 
     let matchesCategory = false;
     const selectedCatLower = selectedCategory.toLowerCase().trim();
-    if (selectedCatLower === 'all') {
+    const selectedCatSpaced = selectedCatLower.replace(/[-_]+/g, ' ').trim();
+    if (selectedCatLower === 'all' || !selectedCatLower) {
       matchesCategory = true;
     } else {
-      const targetCat = selectedCatLower.replace(/[^a-z0-9]/g, '');
+      const targetCat = normalizeKey(selectedCatLower);
       const prodCat = (p.category || '').toLowerCase().trim();
-      const prodCatClean = prodCat.replace(/[^a-z0-9]/g, '');
+      const prodCatClean = normalizeKey(prodCat);
 
       const prodSubCat = (p.subCategory || '').toLowerCase().trim();
-      const prodSubCatClean = prodSubCat.replace(/[^a-z0-9]/g, '');
+      const prodSubCatClean = normalizeKey(prodSubCat);
 
       const prodName = (p.name || '').toLowerCase();
+      const prodNameClean = normalizeKey(prodName);
       const prodDesc = (p.description || '').toLowerCase();
+      const prodDescClean = normalizeKey(prodDesc);
 
       const isNewInFilter =
         targetCat === 'newin' ||
         targetCat === 'newarrivals' ||
         targetCat === 'newarrival' ||
-        selectedCatLower.includes('new in') ||
-        selectedCatLower.includes('new arrival');
+        selectedCatSpaced.includes('new in') ||
+        selectedCatSpaced.includes('new arrival');
 
       if (isNewInFilter) {
         matchesCategory =
@@ -245,38 +288,56 @@ const Shop = () => {
           prodSubCatClean.includes('newin') ||
           prodSubCatClean.includes('newarrival') ||
           prodAttrs.some(a => {
-            const cleanA = a.replace(/[^a-z0-9]/g, '');
+            const cleanA = normalizeKey(a);
             return cleanA.includes('newin') || cleanA.includes('newarrival') || cleanA === 'new';
           }) ||
           prodTags.some(t => {
-            const cleanT = t.replace(/[^a-z0-9]/g, '');
+            const cleanT = normalizeKey(t);
             return cleanT.includes('newin') || cleanT.includes('newarrival');
+          }) ||
+          prodCollections.some(c => {
+            const cleanC = normalizeKey(c);
+            return cleanC.includes('newin') || cleanC.includes('newarrival');
           }) ||
           prodName.includes('new in') ||
           prodName.includes('new arrival');
       } else {
         matchesCategory =
-          prodCat.includes(targetCat) ||
+          prodCatClean.includes(targetCat) ||
           (prodCatClean && targetCat.includes(prodCatClean)) ||
-          prodSubCat.includes(targetCat) ||
+          prodSubCatClean.includes(targetCat) ||
           (prodSubCatClean && targetCat.includes(prodSubCatClean)) ||
-          prodName.includes(selectedCatLower) ||
-          prodDesc.includes(selectedCatLower) ||
-          prodTags.some(t => t.includes(selectedCatLower)) ||
-          prodAttrs.some(a => a.includes(selectedCatLower));
+          prodName.includes(selectedCatSpaced) ||
+          prodNameClean.includes(targetCat) ||
+          prodDesc.includes(selectedCatSpaced) ||
+          prodDescClean.includes(targetCat) ||
+          prodTags.some(t => t.includes(selectedCatSpaced) || normalizeKey(t).includes(targetCat)) ||
+          prodAttrs.some(a => a.includes(selectedCatSpaced) || normalizeKey(a).includes(targetCat)) ||
+          prodCollections.some(c => c.includes(selectedCatSpaced) || normalizeKey(c).includes(targetCat));
       }
     }
 
-    const itemPrice = Number(p.price || 0);
+    const defaultVariant = p.sizeVariants && p.sizeVariants.length > 0
+      ? (p.sizeVariants.find(v => Number(v.stock || 0) > 0) || p.sizeVariants[0])
+      : null;
+    const itemPrice = defaultVariant ? Number(defaultVariant.price || p.price || 0) : Number(p.price || 0);
+    const effectiveStock = p.sizeVariants && p.sizeVariants.length > 0
+      ? p.sizeVariants.reduce((sum, v) => sum + Number(v.stock || 0), 0)
+      : Number(p.stock || 0);
+
     const matchesPrice = itemPrice >= minPriceFilter && itemPrice <= maxPriceFilter;
-    const matchesStock = !inStockOnly || (Number(p.stock || 0) > 0);
+    const matchesStock = !inStockOnly || (effectiveStock > 0);
 
     let matchesMaterial = true;
     if (selectedMaterial !== 'All') {
       const mat = selectedMaterial.toLowerCase();
       const prodMat = (p.material || '').toLowerCase();
       const prodName = (p.name || '').toLowerCase();
-      matchesMaterial = prodMat.includes(mat) || prodName.includes(mat);
+      matchesMaterial =
+        prodMat.includes(mat) ||
+        prodName.includes(mat) ||
+        prodTags.some(t => t.includes(mat)) ||
+        prodAttrs.some(a => a.includes(mat));
     }
 
     return matchesSearch && matchesCategory && matchesPrice && matchesStock && matchesMaterial;
@@ -315,7 +376,7 @@ const Shop = () => {
               <button
                 key={cat}
                 onClick={() => handleCategoryChange(cat)}
-                className={`px-5 py-2.5 rounded-full text-[12px] font-bold tracking-[0.18em] uppercase transition-all duration-300 whitespace-nowrap cursor-pointer ${selectedCategory.toLowerCase() === cat.toLowerCase()
+                className={`px-5 py-2.5 rounded-full text-[12px] font-bold tracking-[0.18em] uppercase transition-all duration-300 whitespace-nowrap cursor-pointer ${isCategoryPillActive(cat)
                   ? 'bg-[#b13896] text-white shadow-lg shadow-[#b13896]/20 scale-105'
                   : 'bg-[#F8F4EF] text-[#4a3f44] border border-[#e5d5df]/40 hover:border-[#b13896] hover:text-[#b13896] hover:bg-white'
                   }`}
@@ -671,7 +732,7 @@ const Shop = () => {
                       <button
                         key={cat}
                         onClick={() => handleCategoryChange(cat)}
-                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${selectedCategory.toLowerCase() === cat.toLowerCase()
+                        className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${isCategoryPillActive(cat)
                           ? 'bg-[#b13896] text-white shadow-sm'
                           : 'bg-[#F8F4EF] text-[#4a3f44]'
                           }`}

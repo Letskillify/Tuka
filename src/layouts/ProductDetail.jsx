@@ -106,7 +106,7 @@ const ProductDetail = () => {
     );
 
     return () => unsubscribe();
-  }, [id, searchParams]);
+  }, [id]);
 
   const { addToCart, addToWishlist, isInCart, isInWishlist } = useStore();
 

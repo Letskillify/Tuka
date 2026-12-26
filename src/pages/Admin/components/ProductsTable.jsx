@@ -9,7 +9,9 @@ const ProductsTable = ({ products, onAddProduct, onEditProduct, onDeleteProduct,
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("All Categories");
   const filteredProducts = useMemo(() => products.filter((product) => {
-    const matchesSearch = `${product.name || ""} ${product.product_no || product.productNo || product.sku || ""} ${product.subCategory || ""}`.toLowerCase().includes(search.toLowerCase());
+    const tagsText = Array.isArray(product.tags) ? product.tags.join(" ") : (product.tags || "");
+    const attrsText = Array.isArray(product.attributes) ? product.attributes.join(" ") : (product.attributes || "");
+    const matchesSearch = `${product.name || ""} ${product.product_no || product.productNo || product.sku || ""} ${product.subCategory || ""} ${tagsText} ${attrsText}`.toLowerCase().includes(search.toLowerCase());
     return matchesSearch && (category === "All Categories" || product.category === category);
   }), [products, search, category]);
   const categories = [...new Set(products.map((product) => product.category).filter(Boolean))];
@@ -83,8 +85,8 @@ const ProductsTable = ({ products, onAddProduct, onEditProduct, onDeleteProduct,
               <td className="px-8 py-4">
                 <div className="flex items-center gap-3.5">
                   <div className="w-11 h-11 rounded-xl bg-slate-100 overflow-hidden border border-slate-200 flex-shrink-0">
-                    {row.images?.[0] ? (
-                      <img src={row.images[0]} alt={row.name} className="w-full h-full object-cover" />
+                    {(row.images?.[0] || row.image) ? (
+                      <img src={row.images?.[0] || row.image} alt={row.name} className="w-full h-full object-cover" />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-slate-300">
                         <Package size={18} />
@@ -113,18 +115,34 @@ const ProductsTable = ({ products, onAddProduct, onEditProduct, onDeleteProduct,
                 )}
               </td>
               <td className="px-5 py-4">
-                <p className="text-[13px] font-bold text-slate-900">₹{Number(row.price || 0).toLocaleString()}</p>
+                <p className="text-[13px] font-bold text-slate-900">
+                  ₹{Number((row.sizeVariants?.length > 0 ? row.sizeVariants[0]?.price : row.price) || row.price || 0).toLocaleString()}
+                </p>
               </td>
               <td className="px-5 py-4">
-                <div className="flex items-center gap-1.5">
-                  <span className={`w-1.5 h-1.5 rounded-full ${row.stock > 10 ? "bg-emerald-500" : row.stock > 0 ? "bg-amber-500" : "bg-red-500"}`} />
-                  <span className="text-[13px] font-semibold text-slate-700">{row.stock || 0}</span>
+                {(() => {
+                  const totalStock = row.sizeVariants?.length > 0
+                    ? row.sizeVariants.reduce((sum, v) => sum + Number(v.stock || 0), 0)
+                    : Number(row.stock || 0);
+                  return (
+                    <div className="flex items-center gap-1.5">
+                      <span className={`w-1.5 h-1.5 rounded-full ${totalStock > 10 ? "bg-emerald-500" : totalStock > 0 ? "bg-amber-500" : "bg-red-500"}`} />
+                      <span className="text-[13px] font-semibold text-slate-700">{totalStock}</span>
+                    </div>
+                  );
+                })()}
+              </td>
+              <td className="px-5 py-4">
+                <div className="flex flex-col gap-1 items-start">
+                  <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[12px] font-bold uppercase tracking-wide border ${statusBadgeClasses(row.stock_status || "In Stock")}`}>
+                    {row.stock_status || "In Stock"}
+                  </span>
+                  {(row.status === "Draft" || row.status === "Trash" || row.visibility === "Private") && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-50 text-amber-700 border border-amber-200">
+                      {row.status === "Draft" || row.status === "Trash" ? row.status : "Private"}
+                    </span>
+                  )}
                 </div>
-              </td>
-              <td className="px-5 py-4">
-                <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[14px] font-bold uppercase tracking-wide border ${statusBadgeClasses(row.stock_status || "In Stock")}`}>
-                  {row.stock_status || "In Stock"}
-                </span>
               </td>
               <td className="px-5 py-4 text-[14px] text-slate-500">{row.createdAt?.toDate ? row.createdAt.toDate().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—"}</td>
               <td className="px-8 py-4">
@@ -161,8 +179,8 @@ const ProductsTable = ({ products, onAddProduct, onEditProduct, onDeleteProduct,
         <div key={row.id} className="p-5 hover:bg-slate-50 transition-colors">
           <div className="flex items-center gap-4 mb-4">
             <div className="w-14 h-14 rounded-2xl bg-slate-100 overflow-hidden border border-slate-200 flex-shrink-0">
-              {row.images?.[0] ? (
-                <img src={row.images[0]} alt={row.name} className="w-full h-full object-cover" />
+              {(row.images?.[0] || row.image) ? (
+                <img src={row.images?.[0] || row.image} alt={row.name} className="w-full h-full object-cover" />
               ) : (
                 <div className="w-full h-full flex items-center justify-center text-slate-300">
                   <Package size={22} />

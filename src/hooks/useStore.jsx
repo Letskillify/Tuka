@@ -225,6 +225,7 @@ export const StoreProvider = ({ children }) => {
       removeFromCart,
       clearCart,
       addToWishlist,
+      removeFromWishlist,
       isInCart,
       isInWishlist
     }}>

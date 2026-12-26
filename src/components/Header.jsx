@@ -90,7 +90,11 @@ const LuxuryHeader = () => {
 
   useEffect(() => {
     const unsubProds = onSnapshot(collection(db, 'products'), (snap) => {
-      setDbProducts(snap.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
+      setDbProducts(
+        snap.docs
+          .map((doc) => ({ id: doc.id, ...doc.data() }))
+          .filter((p) => p.status !== 'Draft' && p.status !== 'Trash' && p.visibility !== 'Private')
+      );
     });
 
     const unsubCats = onSnapshot(collection(db, 'categories'), (snap) => {
@@ -185,9 +189,12 @@ const LuxuryHeader = () => {
       const subCat = (p.subCategory || '').toLowerCase();
       const desc = (p.description || '').toLowerCase();
       const tagline = (p.tagline || '').toLowerCase();
+      const tagsStr = Array.isArray(p.tags) ? p.tags.join(' ').toLowerCase() : String(p.tags || '').toLowerCase();
+      const attrsStr = Array.isArray(p.attributes) ? p.attributes.join(' ').toLowerCase() : String(p.attributes || '').toLowerCase();
 
-      const matchesQuery = !q || name.includes(q) || cat.includes(q) || subCat.includes(q) || desc.includes(q) || tagline.includes(q);
-      const matchesCategory = searchCategory === 'All' || cat.includes(searchCategory.toLowerCase()) || subCat.includes(searchCategory.toLowerCase());
+      const matchesQuery = !q || name.includes(q) || cat.includes(q) || subCat.includes(q) || desc.includes(q) || tagline.includes(q) || tagsStr.includes(q) || attrsStr.includes(q);
+      const selCat = searchCategory.toLowerCase();
+      const matchesCategory = searchCategory === 'All' || cat.includes(selCat) || subCat.includes(selCat) || tagsStr.includes(selCat) || attrsStr.includes(selCat);
 
       return matchesQuery && matchesCategory;
     });
@@ -203,7 +210,8 @@ const LuxuryHeader = () => {
 
   const handleSelectProduct = (product) => {
     setSearchOpen(false);
-    if (product.id && !String(product.id).includes('-')) {
+    const isSampleOnly = SAMPLE_SEARCH_PRODUCTS.some((s) => s.id === product.id) && !dbProducts.some((d) => d.id === product.id);
+    if (product.id && !isSampleOnly) {
       navigate(`/product/${product.id}`);
     } else {
       navigate(`/shop?q=${encodeURIComponent(product.name || product.title)}#products`);
@@ -335,9 +343,7 @@ const LuxuryHeader = () => {
           }
         });
 
-        const subList = catKey.includes('saree')
-          ? defaultSareeSubcategories
-          : Array.from(subMap);
+        const subList = Array.from(subMap);
 
         const sections = [];
         if (subList.length > 0) {
@@ -370,6 +376,7 @@ const LuxuryHeader = () => {
       })
     ];
 
+    links.push({ name: 'Boutique Collection', href: '/shop?cat=boutique-collection#products' });
     links.push({ name: 'Our Story', href: '/about?ref=header#story' });
     links.push({ name: 'Contact us', href: '/contact?ref=header#reach-us' });
 
@@ -597,7 +604,7 @@ const LuxuryHeader = () => {
 
               {/* Category Filter Pills */}
               <div className="flex items-center gap-2 overflow-x-auto pb-3 mb-8 scrollbar-hide">
-                {['All', 'New In', 'Handloom Saree', 'Saree'].map((cat) => {
+                {['All', 'New In', 'Boutique Collection', 'Handloom Saree', 'Saree'].map((cat) => {
                   const isActive = searchCategory === cat;
                   return (
                     <button

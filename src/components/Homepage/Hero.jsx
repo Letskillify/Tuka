@@ -160,7 +160,7 @@ const Hero = () => {
                 fontFamily: SANS,
               }}
             >
-              Handwoven with patience and pride
+              {heroSettings?.heroTagline || "Handwoven with patience and pride"}
             </span>
           </motion.div>
 
@@ -177,16 +177,22 @@ const Hero = () => {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 1, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
           >
-            The Heritage of{' '}
-            <em
-              className="italic font-normal block sm:inline relative"
-              style={{
-                color: '#f4cfeb',
-                textShadow: '0 0 35px rgba(177,56,150,0.65), 0 0 10px rgba(177,56,150,0.4)',
-              }}
-            >
-              Bengal Handloom
-            </em>
+            {heroSettings?.heroHeading && heroSettings.heroHeading !== "Timeless Elegance Woven in Pure Bengal Threads" ? (
+              heroSettings.heroHeading
+            ) : (
+              <>
+                The Heritage of{' '}
+                <em
+                  className="italic font-normal block sm:inline relative"
+                  style={{
+                    color: '#f4cfeb',
+                    textShadow: '0 0 35px rgba(177,56,150,0.65), 0 0 10px rgba(177,56,150,0.4)',
+                  }}
+                >
+                  Bengal Handloom
+                </em>
+              </>
+            )}
           </motion.h1>
 
           {/* Sub-copy */}

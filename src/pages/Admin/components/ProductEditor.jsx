@@ -134,21 +134,15 @@ const ProductEditor = ({ product, onCancel, onSuccess }) => {
     }
   }, [product, reset, setValue]);
 
-  // Keep category in sync when catalog loads or updates
+  // Keep initial category/subCategory populated if empty when catalog loads
   useEffect(() => {
-    if (product?.category) {
-      const currentVal = watch("category");
-      if (!currentVal || currentVal !== product.category) {
-        setValue("category", product.category, { shouldValidate: true });
-      }
+    if (product?.category && !watch("category")) {
+      setValue("category", product.category, { shouldValidate: true });
     }
-    if (product?.subCategory) {
-      const currentSub = watch("subCategory");
-      if (!currentSub || currentSub !== product.subCategory) {
-        setValue("subCategory", product.subCategory);
-      }
+    if (product?.subCategory && !watch("subCategory")) {
+      setValue("subCategory", product.subCategory);
     }
-  }, [categories, subCategories, product, setValue, watch]);
+  }, [categories, subCategories, product?.id]);
 
   const toggleAttribute = (attrName) => {
     setSelectedAttributes((prev) =>
@@ -220,6 +214,10 @@ const ProductEditor = ({ product, onCancel, onSuccess }) => {
       const sel = Number(values.price) || 0;
       const disc = orig ? Math.round(((orig - sel) / orig) * 100) : 0;
 
+      const baseStock = Number(values.stock || 0);
+      const variantStock = variants.reduce((sum, v) => sum + Number(v.stock || 0), 0);
+      const effectiveStock = variants.length > 0 ? variantStock : baseStock;
+
       const payload = {
         product_no: values.product_no?.trim() || "",
         name: values.name.trim(),
@@ -230,7 +228,7 @@ const ProductEditor = ({ product, onCancel, onSuccess }) => {
         original_price: orig,
         price: sel,
         discount: disc,
-        stock: Number(values.stock || 0),
+        stock: baseStock,
         description: values.description || "",
         care_instructions: values.care_instructions || "",
         tags: values.tags ? values.tags.split(",").map((t) => t.trim()).filter(Boolean) : [],
@@ -238,7 +236,7 @@ const ProductEditor = ({ product, onCancel, onSuccess }) => {
         sizeVariants: variants,
         images: imageUrls,
         image: imageUrls[0] || "",
-        stock_status: (Number(values.stock || 0) <= 0 && variants.length === 0) ? "Out of Stock" : "In Stock",
+        stock_status: effectiveStock <= 0 ? "Out of Stock" : "In Stock",
         status: intent,
         visibility: values.visibility || "Public",
         featuredProduct: !!values.featuredProduct,

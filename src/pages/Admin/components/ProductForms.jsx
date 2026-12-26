@@ -106,6 +106,10 @@ export const ProductForm = ({ onSuccess }) => {
       const valSel = Number(values.price) || 0;
       const discount = valOrig ? Math.round(((valOrig - valSel) / valOrig) * 100) : 0;
 
+      const baseStock = Number(values.stock) || 0;
+      const variantStock = variants.reduce((sum, v) => sum + Number(v.stock || 0), 0);
+      const effectiveStock = variants.length > 0 ? variantStock : baseStock;
+
       const docData = {
         product_no: values.product_no?.trim() || "",
         name: values.name,
@@ -118,8 +122,8 @@ export const ProductForm = ({ onSuccess }) => {
         discount: discount,
         material: values.material || "",
         care_instructions: values.care_instructions || "",
-        stock: Number(values.stock) || 0,
-        stock_status: (Number(values.stock) || 0) <= 0 && variants.length === 0 ? "Out of Stock" : "In Stock",
+        stock: baseStock,
+        stock_status: effectiveStock <= 0 ? "Out of Stock" : "In Stock",
         tags: values.tags ? values.tags.split(",").map(t => t.trim()).filter(Boolean) : [],
         attributes: selectedAttributes,
         sizeVariants: variants,
@@ -646,19 +650,13 @@ export const EditProductForm = ({ product, onSuccess }) => {
   }, [product, reset, setValue]);
 
   useEffect(() => {
-    if (product?.category) {
-      const currentVal = watch("category");
-      if (!currentVal || currentVal !== product.category) {
-        setValue("category", product.category, { shouldValidate: true });
-      }
+    if (product?.category && !watch("category")) {
+      setValue("category", product.category, { shouldValidate: true });
     }
-    if (product?.subCategory) {
-      const currentSub = watch("subCategory");
-      if (!currentSub || currentSub !== product.subCategory) {
-        setValue("subCategory", product.subCategory);
-      }
+    if (product?.subCategory && !watch("subCategory")) {
+      setValue("subCategory", product.subCategory);
     }
-  }, [categories, product, setValue, watch]);
+  }, [categories, product?.id]);
 
   const addVariant = () => {
     if (!newSize.trim() || !newSelPrice) {
@@ -706,6 +704,10 @@ export const EditProductForm = ({ product, onSuccess }) => {
       const valSel = Number(values.price) || 0;
       const discount = valOrig ? Math.round(((valOrig - valSel) / valOrig) * 100) : 0;
 
+      const baseStock = Number(values.stock) || 0;
+      const variantStock = variants.reduce((sum, v) => sum + Number(v.stock || 0), 0);
+      const effectiveStock = variants.length > 0 ? variantStock : baseStock;
+
       const updateData = {
         product_no: values.product_no?.trim() || "",
         name: values.name,
@@ -718,8 +720,8 @@ export const EditProductForm = ({ product, onSuccess }) => {
         discount: discount,
         material: values.material || "",
         care_instructions: values.care_instructions || "",
-        stock: Number(values.stock) || 0,
-        stock_status: (Number(values.stock) || 0) <= 0 && variants.length === 0 ? "Out of Stock" : "In Stock",
+        stock: baseStock,
+        stock_status: effectiveStock <= 0 ? "Out of Stock" : "In Stock",
         tags: values.tags ? values.tags.split(",").map(t => t.trim()).filter(Boolean) : [],
         sizeVariants: variants,
         images: uploadUrls,
